@@ -846,3 +846,95 @@ def test_property_layer_colorbar_label(backend, label, expected):
     sr.render()
 
     assert _colorbar_labels(sr) == [expected]
+
+
+def _network_renderer(backend, **network_kwargs):
+    """Return a model with a drawn five node path network, and its renderer."""
+    model = mesa.Model(rng=42)
+    model.grid = Network(nx.path_graph(5), random=model.random, **network_kwargs)
+    CellAgent(model).cell = model.grid[0]
+    renderer = SpaceRenderer(model, backend=backend).setup_agents(
+        lambda agent: AgentPortrayalStyle()
+    )
+    renderer.draw_structure()
+    renderer.draw_agents()
+    return model, renderer
+
+
+def _add_node(model, node_id, neighbor=None, position=None):
+    """Add a node to the network of a model, connected to neighbor if given."""
+    cell = model.grid.cell_klass(node_id, random=model.random, position=position)
+    model.grid.add_cell(cell)
+    if neighbor is not None:
+        model.grid.add_connection(cell, model.grid[neighbor])
+    return cell
+
+
+@pytest.mark.parametrize("backend", ["matplotlib", "altair"])
+def test_network_draws_node_added_during_run(backend):
+    """A node added after the first draw is drawn next to its neighbor."""
+    model, renderer = _network_renderer(backend)
+    before = {node: pos.copy() for node, pos in renderer.space_drawer.pos.items()}
+
+    CellAgent(model).cell = _add_node(model, 5, neighbor=0)
+    renderer.draw_structure()
+    renderer.draw_agents()
+
+    pos = renderer.space_drawer.pos
+    assert set(pos) == set(range(6))
+    for node, old in before.items():
+        np.testing.assert_array_equal(pos[node], old)
+    assert 0 < np.linalg.norm(pos[5] - pos[0]) < np.linalg.norm(pos[2] - pos[0])
+
+
+@pytest.mark.parametrize("backend", ["matplotlib", "altair"])
+def test_network_draws_agents_before_structure_is_redrawn(backend):
+    """An agent on a new node can be drawn without redrawing the structure."""
+    model, renderer = _network_renderer(backend)
+
+    agent = CellAgent(model)
+    agent.cell = _add_node(model, 5, neighbor=0)
+
+    loc = renderer.backend_renderer._get_agent_pos(agent, model.grid)
+
+    np.testing.assert_array_equal(loc, renderer.space_drawer.pos[5])
+    renderer.draw_agents()
+
+
+def test_network_new_node_keeps_its_own_position():
+    """A new node with a position is drawn there, and the limits include it."""
+    model, renderer = _network_renderer("matplotlib")
+
+    _add_node(model, 5, neighbor=0, position=np.array([3.0, 4.0]))
+    renderer.draw_structure()
+
+    drawer = renderer.space_drawer
+    np.testing.assert_array_equal(drawer.pos[5], [3.0, 4.0])
+    assert drawer.viz_xmax >= 3.0
+    assert drawer.viz_ymax >= 4.0
+
+
+def test_network_places_unconnected_new_nodes_apart():
+    """New nodes without neighbors or positions do not cover each other."""
+    model, renderer = _network_renderer("matplotlib")
+
+    _add_node(model, 5)
+    _add_node(model, 6)
+    renderer.draw_structure()
+
+    points = list(renderer.space_drawer.pos.values())
+    for i, first in enumerate(points):
+        for second in points[i + 1 :]:
+            assert np.linalg.norm(first - second) > 0.05
+
+
+def test_network_removed_node_is_not_drawn():
+    """A node removed during the run disappears from the Altair chart."""
+    model, renderer = _network_renderer("altair")
+
+    model.grid.remove_cell(model.grid[4])
+    chart = renderer.draw_structure()
+
+    assert set(renderer.space_drawer.pos) == set(range(4))
+    nodes = chart.layer[1].data
+    assert sorted(nodes["node"]) == list(range(4))

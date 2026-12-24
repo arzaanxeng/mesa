@@ -711,11 +711,67 @@ class NetworkSpaceDrawer(BaseSpaceDrawer):
             (180 / max(width, height)) ** 2 if width > 0 or height > 0 else 1
         )
 
+        self._update_limits()
+
+    def _update_limits(self) -> None:
+        """Fit the visualization limits around the node positions."""
+        x, y = list(zip(*self.pos.values())) if self.pos else ([0], [0])
+        xmin, xmax = min(x), max(x)
+        ymin, ymax = min(y), max(y)
+
+        width = xmax - xmin
+        height = ymax - ymin
+
         # Parameters for visualization limits
         self.viz_xmin = xmin - width / 20
         self.viz_xmax = xmax + width / 20
         self.viz_ymin = ymin - height / 20
         self.viz_ymax = ymax + height / 20
+
+    def sync_positions(self) -> None:
+        """Update the node positions after nodes are added or removed.
+
+        Nodes already drawn keep their positions. A new node uses the position
+        of its cell. A new node without one is placed next to its neighbors,
+        or around the network if it has none.
+        """
+        cells = self.space._cells
+        if self.pos.keys() == cells.keys():
+            return
+
+        for node_id in list(self.pos):
+            if node_id not in cells:
+                del self.pos[node_id]
+
+        new_nodes = [node_id for node_id in cells if node_id not in self.pos]
+        for node_id in new_nodes:
+            if cells[node_id]._position is not None:
+                self.pos[node_id] = cells[node_id]._position
+
+        for node_id in new_nodes:
+            if node_id not in self.pos:
+                self.pos[node_id] = self._place_node(node_id)
+
+        self._update_limits()
+
+    def _place_node(self, node_id) -> np.ndarray:
+        """Choose a position for a node that has none, without using randomness."""
+        points = np.array(list(self.pos.values()), dtype=float).reshape(-1, 2)
+        if len(points) == 0:
+            return np.zeros(2)
+
+        extent = float(np.ptp(points, axis=0).max()) or 1.0
+        neighbors = [
+            self.pos[n] for n in nx.all_neighbors(self.graph, node_id) if n in self.pos
+        ]
+        if neighbors:
+            center, radius = np.mean(neighbors, axis=0), 0.08 * extent
+        else:
+            center, radius = points.mean(axis=0), 0.55 * extent
+
+        # Successive golden angles keep new nodes from landing on each other
+        angle = len(self.pos) * np.pi * (3 - np.sqrt(5))
+        return center + radius * np.array([np.cos(angle), np.sin(angle)])
 
     def draw_matplotlib(self, ax=None, **draw_space_kwargs):
         """Draw the network using matplotlib.
@@ -731,6 +787,8 @@ class NetworkSpaceDrawer(BaseSpaceDrawer):
         Returns:
             The modified axes object.
         """
+        self.sync_positions()
+
         fig_kwargs = {
             "figsize": draw_space_kwargs.pop("figsize", (8, 8)),
             "dpi": draw_space_kwargs.pop("dpi", 100),
@@ -782,6 +840,8 @@ class NetworkSpaceDrawer(BaseSpaceDrawer):
         Returns:
             Altair chart object representing the network.
         """
+        self.sync_positions()
+
         nodes_df = pd.DataFrame(
             [(node, pos[0], pos[1]) for node, pos in self.pos.items()],
             columns=["node", "x", "y"],

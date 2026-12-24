@@ -143,6 +143,11 @@ class AbstractRenderer(ABC):
             # Orthogonal grids are drawn in cell coordinates
             if isinstance(space, OrthogonalGrid):
                 return cell.coordinate
+            # A node added to a network during the run may have no position of
+            # its own, so it is drawn where the drawer placed it
+            if isinstance(space, Network) and cell._position is None:
+                self.space_drawer.sync_positions()
+                return self.space_drawer.pos[cell.coordinate]
             return cell.position
 
         position_of = getattr(space, "_position_of", None)
